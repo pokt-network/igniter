@@ -251,7 +251,7 @@ export async function isOperatorTrustedHost(host: string, allow: EgressAllowlist
   return addresses.length > 0 && addresses.every(({ address }) => ipAllowed(address, allow))
 }
 
-// Validates an outbound URL: http(s) only, and its host must pass assertSafeHost.
+// Validates an outbound URL: http(s) only, no credentials, and its host must pass assertSafeHost.
 export async function assertSafeUrl(rawUrl: string, allow: EgressAllowlist = defaultAllowlist()): Promise<void> {
   let url: URL
   try {
@@ -261,6 +261,9 @@ export async function assertSafeUrl(rawUrl: string, allow: EgressAllowlist = def
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('Destination protocol is not allowed')
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new Error('Destination URL must not include credentials')
   }
   await assertSafeHost(url.hostname, allow)
 }

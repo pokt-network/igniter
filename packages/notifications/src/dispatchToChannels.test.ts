@@ -81,6 +81,17 @@ describe('dispatchToChannels', () => {
     expect(results).toEqual([{ id: 1, name: 'disc', type: 'discord', status: 'sent' }])
   })
 
+  it.each([
+    'https://hooks.example.com/api/webhooks/1/tok',
+    'http://discord.com/api/webhooks/1/tok',
+    'https://discord.com.evil.tld/api/webhooks/1/tok',
+  ])('refuses a stored discord url that is not a Discord webhook, without connecting: %s', async (webhookUrl) => {
+    const results = await dispatchToChannels([{ ...discordChannel, config: { webhookUrl } }], message)
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(mockLookup).not.toHaveBeenCalled()
+    expect(results).toEqual([expect.objectContaining({ id: 1, status: 'error', category: 'blocked' })])
+  })
+
   it('POSTs telegram sendMessage with chat_id and HTML parse mode', async () => {
     await dispatchToChannels([telegramChannel], message)
     const [url, init] = mockFetch.mock.calls[0]

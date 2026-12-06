@@ -20,7 +20,7 @@ const DISCORD_CONFIG = { webhookUrl: 'https://discord.com/api/webhooks/1/abc' }
 
 beforeEach(() => {
   jest.clearAllMocks()
-  auth.mockResolvedValue({ user: { identity: 'pokt1caller', role: UserRole.User } })
+  auth.mockResolvedValue({ user: { identity: 'pokt1caller', role: UserRole.Owner } })
   getChannel.mockResolvedValue({ id: 3, type: NotificationChannelType.Discord, config: DISCORD_CONFIG })
   insertChannel.mockImplementation(async (v) => v)
   updateChannel.mockImplementation(async (_id, _user, v) => v)
@@ -74,6 +74,21 @@ describe('notificationFlags', () => {
       notificationFlags: { stake: true, extra: 1 } as never,
     })
     expect(result.success).toBe(false)
+    expect(insertChannel).not.toHaveBeenCalled()
+  })
+})
+
+describe('validation error message', () => {
+  it('returns the first issue text, not the issues as JSON', async () => {
+    const result = await CreateNotificationChannel({
+      name: 'evil',
+      type: NotificationChannelType.Discord,
+      config: { webhookUrl: 'https://evil.example.com/api/webhooks/1/x' },
+    })
+    expect(result).toEqual({
+      success: false,
+      error: { message: 'Please enter a Discord webhook URL (https://discord.com/api/webhooks/...)' },
+    })
     expect(insertChannel).not.toHaveBeenCalled()
   })
 })
