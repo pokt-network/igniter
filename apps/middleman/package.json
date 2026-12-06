@@ -58,6 +58,7 @@
     "zod": "3.23.8"
   },
   "devDependencies": {
+    "@cosmjs/amino": "^0.33.1",
     "@igniter/eslint-config": "workspace:*",
     "@igniter/typescript-config": "workspace:*",
     "@types/jest": "^30.0.0",

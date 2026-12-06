@@ -4,7 +4,7 @@ import { ensureApplicationIsBootstrapped, validateRequestSignature, truncateIden
 import { APIResponse } from '@/lib/models/response'
 import { REQUEST_IDENTITY_HEADER } from '@igniter/commons/constants'
 import { pubkeyToAddress, verifySignature } from '@igniter/commons/crypto'
-import { verifyAdr36Signature } from '@/lib/adr36'
+import { verifyAdr36Signature } from '@igniter/commons/adr36'
 import {
   assignSuppliersToDelegate,
   findPendingRequest,

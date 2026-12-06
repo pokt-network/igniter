@@ -19,7 +19,9 @@ jest.mock('@igniter/commons/crypto', () => ({
   pubkeyToAddress: () => OWNER,
   verifySignature: async () => true,
 }))
-jest.mock('@/lib/adr36', () => ({ verifyAdr36Signature: async () => true }))
+jest.mock('@igniter/commons/adr36', () => ({ verifyAdr36Signature: async () => true }))
+// The request route reads this provider's identity for the owner proof (not reached without a requester).
+jest.mock('@/lib/dal/applicationSettings', () => ({ getApplicationSettings: async () => ({ appIdentity: 'provider-self' }) }))
 
 // One supplier per kind of group.
 const SUPPLIERS = [

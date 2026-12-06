@@ -6,7 +6,7 @@ import {
   InsertImportSupplierAttempt,
 } from '@igniter/db/middleman/schema'
 import { ImportAttemptStatus } from '@igniter/db/middleman/enums'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray } from 'drizzle-orm'
 
 /**
  * Creates a new import supplier attempt record.
@@ -27,6 +27,36 @@ export async function create(
   }
 
   return inserted
+}
+
+/**
+ * The given user's own attempts for an owner address and provider, newest first. Other users'
+ * attempts for the same pair are never read: they neither allow nor block this user's import.
+ */
+export async function listOwn(
+  userIdentity: string,
+  ownerAddress: string,
+  providerIdentity: string,
+): Promise<ImportSupplierAttempt[]> {
+  return getDb()
+    .select()
+    .from(importSupplierAttemptsTable)
+    .where(and(
+      eq(importSupplierAttemptsTable.userIdentity, userIdentity),
+      eq(importSupplierAttemptsTable.ownerAddress, ownerAddress),
+      eq(importSupplierAttemptsTable.providerIdentity, providerIdentity),
+    ))
+    .orderBy(desc(importSupplierAttemptsTable.id))
+}
+
+/**
+ * Records the nonce the provider returned for an attempt's request.
+ */
+export async function setNonce(id: number, nonce: string): Promise<void> {
+  await getDb()
+    .update(importSupplierAttemptsTable)
+    .set({ nonce })
+    .where(eq(importSupplierAttemptsTable.id, id))
 }
 
 /**

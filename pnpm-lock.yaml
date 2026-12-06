@@ -177,6 +177,9 @@ importers:
         specifier: 3.23.8
         version: 3.23.8
     devDependencies:
+      '@cosmjs/amino':
+        specifier: ^0.33.1
+        version: 0.33.1
       '@igniter/typescript-config':
         specifier: workspace:*
         version: link:../../packages/typescript-config
@@ -606,6 +609,9 @@ importers:
 
   packages/commons:
     dependencies:
+      '@cosmjs/amino':
+        specifier: ^0.33.1
+        version: 0.33.1
       '@cosmjs/crypto':
         specifier: ^0.33.1
         version: 0.33.1

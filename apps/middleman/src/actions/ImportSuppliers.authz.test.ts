@@ -26,7 +26,10 @@ jest.mock('@/lib/dal/applicationSettings', () => ({
   getApplicationSettings: async () => ({ pocketApiUrl: 'https://api.example', appIdentity: 'app-identity' }),
 }))
 const signPayload = jest.fn()
-jest.mock('@igniter/commons/crypto', () => ({ signPayload: (payload: string) => signPayload(payload) }))
+jest.mock('@igniter/commons/crypto', () => ({
+  ...jest.requireActual('@igniter/commons/crypto'),
+  signPayload: (payload: string) => signPayload(payload),
+}))
 
 const resolveGovernance = jest.fn()
 jest.mock('@/lib/governance', () => ({ governance: { resolve: (identity: string) => resolveGovernance(identity) } }))
@@ -45,7 +48,7 @@ jest.mock('@/lib/dal/importSupplierAttempts', () => ({
 }))
 
 import { toBech32 } from '@cosmjs/encoding'
-import { CancelPendingImportAttempts, CompleteImportAttempt, CreateImportAttempt, UpdateImportAttemptStatus } from './ImportSuppliers'
+import { CancelPendingImportAttempts, CompleteImportAttempt, CreateImportAttempt, GetImportRequestMessage, UpdateImportAttemptStatus } from './ImportSuppliers'
 import { ImportAttemptStatus, UserRole } from '@igniter/db/middleman/enums'
 
 const OWNER = toBech32('pokt', new Uint8Array(20).fill(1))
@@ -100,14 +103,39 @@ describe('CreateImportAttempt', () => {
 
   it('rejects a provider identity the governance source does not list', async () => {
     resolveGovernance.mockResolvedValue(null)
-    await expect(CreateImportAttempt('pokt1owner', 'pokt1other', 9, 'nonce')).rejects.toThrow('not in the governance source')
+    await expect(CreateImportAttempt('pokt1owner', 'pokt1other', 9)).rejects.toThrow('not in the governance source')
     expect(create).not.toHaveBeenCalled()
   })
 
-  it('creates the attempt for a governance provider', async () => {
+  it('creates the attempt for a governance provider, without a nonce from the client', async () => {
     resolveGovernance.mockResolvedValue({ identity: 'pokt1provider', url: 'https://p.example' })
-    await expect(CreateImportAttempt('pokt1owner', 'pokt1provider', 9, 'nonce')).resolves.toBe(5)
+    await expect(CreateImportAttempt('pokt1owner', 'pokt1provider', 9)).resolves.toBe(5)
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ providerIdentity: 'pokt1provider', userIdentity: 'pokt1caller' }))
+    expect(create.mock.calls[0]![0]).not.toHaveProperty('nonce')
+  })
+})
+
+describe('GetImportRequestMessage', () => {
+  beforeEach(() => {
+    auth.mockResolvedValue({ user: { identity: 'pokt1caller', role: UserRole.User } })
+  })
+
+  it('refuses a request without a session', async () => {
+    auth.mockResolvedValue(null)
+    await expect(GetImportRequestMessage('pokt1owner', 'pokt1provider')).rejects.toThrow('Not logged in')
+  })
+
+  it('needs no message when the owner address is the login itself', async () => {
+    await expect(GetImportRequestMessage('pokt1caller', 'pokt1provider')).resolves.toBeNull()
+  })
+
+  it('names the session as requester and this middleman, fresh each time', async () => {
+    const message = await GetImportRequestMessage('pokt1owner', 'pokt1provider')
+    expect(message).toMatch(new RegExp(
+      '^Igniter import request\\nowner: pokt1owner\\nprovider: pokt1provider\\nmiddleman: app-identity\\n' +
+      'requester: pokt1caller\\nissuedAt: \\S+Z\\nnonce: [0-9a-f]{32}$',
+    ))
+    expect(await GetImportRequestMessage('pokt1owner', 'pokt1provider')).not.toBe(message)
   })
 })
 
@@ -238,6 +266,22 @@ describe('UpdateImportAttemptStatus', () => {
   it('refuses to set Completed', async () => {
     await expect(UpdateImportAttemptStatus(5, ImportAttemptStatus.Completed)).rejects.toThrow('completed only from the provider result')
     expect(update).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [ImportAttemptStatus.Cancelled, ImportAttemptStatus.Initiated],
+    [ImportAttemptStatus.Failed, ImportAttemptStatus.Signed],
+    [ImportAttemptStatus.Completed, ImportAttemptStatus.Submitted],
+  ])('refuses to make a %s attempt pending again (%s)', async (from, to) => {
+    getById.mockResolvedValue(attempt({ status: from }))
+    await expect(UpdateImportAttemptStatus(5, to)).rejects.toThrow('is finished')
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('still lets a finished attempt be marked failed', async () => {
+    getById.mockResolvedValue(attempt({ status: ImportAttemptStatus.Failed }))
+    await UpdateImportAttemptStatus(5, ImportAttemptStatus.Failed, { errorMessage: 'again' })
+    expect(update).toHaveBeenCalledWith(5, { status: ImportAttemptStatus.Failed, errorMessage: 'again' })
   })
 
   it('refuses unknown fields in data', async () => {

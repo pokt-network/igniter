@@ -11,12 +11,22 @@ import {
 import { isAddressGroupOpenTo } from '@/lib/utils/addressGroups'
 import { getLogger } from '@igniter/logger'
 import { withLogging } from '@/lib/logging/withLogging'
+import { getApplicationSettings } from '@/lib/dal/applicationSettings'
+import { verifyImportOwnerProof } from '@igniter/commons/importOwnerProof'
 
 const log = getLogger(['provider', 'import-suppliers'])
 
 const importSuppliersRequestSchema = z.object({
   ownerAddress: z.string().min(1, 'ownerAddress is required'),
   excludeAddresses: z.array(z.string()).optional().default([]),
+  // The logged-in identity on the middleman that asks for the import, and, when it is not the
+  // owner address, the owner wallet's signature of the import request message.
+  requester: z.string().min(1).optional(),
+  ownerProof: z.object({
+    message: z.string(),
+    publicKey: z.string(),
+    signature: z.string(),
+  }).optional(),
 })
 
 type ImportSuppliersRequestPayload = z.infer<typeof importSuppliersRequestSchema>
@@ -80,6 +90,29 @@ export const POST = withLogging(async (
     }
 
     const data = parseResult.data
+
+    // The owner proof is checked before anything is cancelled or created: a request for someone
+    // else's owner address must not replace that owner's pending request.
+    if (data.requester === undefined) {
+      // LEGACY TRANSITION: a middleman older than v0.24.0 sends no requester. Accepted as before
+      // for now; turn this branch into a 403 once every middleman sends it.
+      log.warn('import suppliers request without requester (legacy middleman)', { ownerAddress: data.ownerAddress, identity: truncateIdentity(delegatorIdentity) })
+    } else if (data.requester !== data.ownerAddress) {
+      const settings = await getApplicationSettings()
+      const proof = await verifyImportOwnerProof(data.ownerProof, {
+        owner: data.ownerAddress,
+        provider: settings.appIdentity,
+        middleman: delegatorIdentity,
+        requester: data.requester,
+      })
+      if (!proof.ok) {
+        log.info('import suppliers request rejected', { ownerAddress: data.ownerAddress, identity: truncateIdentity(delegatorIdentity), reason: proof.reason })
+        return NextResponse.json(
+          { error: 'The owner address did not sign this import request.' },
+          { status: 403 },
+        )
+      }
+    }
 
     // Cancel any existing pending requests for this owner+delegator
     const cancelledCount = await cancelPendingRequests(
