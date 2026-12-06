@@ -2,6 +2,7 @@ import { getLogger } from '@igniter/logger'
 import type { DiscordConfig, NotificationChannel, NotificationMessage } from '../types'
 import { assertSafeUrl } from '../egressGuard'
 import { ChannelDeliveryError, categorizeHttpStatus } from '../channelError'
+import { isDiscordWebhookUrl } from '../validation'
 
 const logger = getLogger()
 
@@ -14,6 +15,10 @@ export class DiscordChannel implements NotificationChannel {
   }
 
   async send(message: NotificationMessage): Promise<void> {
+    // A stored config may predate the schema's Discord-only rule, so the rule is checked here too.
+    if (!isDiscordWebhookUrl(this.webhookUrl)) {
+      throw new ChannelDeliveryError('discord', 'blocked')
+    }
     // SSRF guard: refuse internal/private destinations before connecting.
     await assertSafeUrl(this.webhookUrl)
 

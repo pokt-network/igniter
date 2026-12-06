@@ -17,6 +17,7 @@ import { runWithRequestContext } from '@/lib/logging/withLogging'
 import { governance } from '@/lib/governance'
 import { getChainSupplier, getProviderImportStatus } from '@/lib/importSuppliersVerification'
 import { isPoktAddress } from '@/lib/utils/address'
+import { newImportRequestMessage } from '@igniter/commons/importOwnerProof'
 
 const log = getLogger(['middleman', 'import-suppliers'])
 
@@ -44,13 +45,37 @@ async function getOwnedImportAttempt(attemptId: number, userIdentity: string) {
 }
 
 /**
- * Creates an audit record when an import is initiated.
+ * The message the owner address wallet must sign before an import is requested for it, or null
+ * when the owner address is the caller's own login (the sign-in already proved control of it).
+ * Built on the server so the requester (the session identity), this middleman's identity and the
+ * issue time come from here, not from the browser; the provider-rpc route checks the signed copy.
+ */
+export async function GetImportRequestMessage(
+  ownerAddress: string,
+  providerIdentity: string,
+): Promise<string | null> {
+  return runWithRequestContext(async () => {
+    const userIdentity = await requireAuth()
+    if (ownerAddress === userIdentity) return null
+    const settings = await getApplicationSettings()
+    return newImportRequestMessage({
+      owner: ownerAddress,
+      provider: providerIdentity,
+      middleman: settings.appIdentity,
+      requester: userIdentity,
+    })
+  })
+}
+
+/**
+ * Creates the attempt record (the audit record of an import) before the import is requested from
+ * the provider. The provider's nonce is written by the provider-rpc route when the provider answers
+ * the request, never taken from the client.
  */
 export async function CreateImportAttempt(
   ownerAddress: string,
   providerIdentity: string,
   providerId: number,
-  nonce: string,
 ): Promise<number> {
   return runWithRequestContext(async () => {
     const userIdentity = await requireAuth()
@@ -65,7 +90,6 @@ export async function CreateImportAttempt(
       ownerAddress,
       providerIdentity,
       providerId,
-      nonce,
       status: ImportAttemptStatus.Initiated,
     }
 
@@ -74,6 +98,12 @@ export async function CreateImportAttempt(
     return created.id
   })
 }
+
+const FINAL_STATUSES = new Set<ImportAttemptStatus>([
+  ImportAttemptStatus.Completed,
+  ImportAttemptStatus.Failed,
+  ImportAttemptStatus.Cancelled,
+])
 
 // Completed is not settable here: only CompleteImportAttempt reaches it, from the provider's answer.
 const UpdateImportAttemptStatusSchema = z.object({
@@ -108,6 +138,11 @@ export async function UpdateImportAttemptStatus(
 
     if (attempt.status === ImportAttemptStatus.Submitted) {
       throw new Error(`Import attempt ${attemptId} already submitted. Cannot update status.`)
+    }
+    // A finished attempt stays finished: the route marks a refused request failed, and the client
+    // must not turn that audit record (or a completed one) back into a pending import.
+    if (FINAL_STATUSES.has(attempt.status) && !FINAL_STATUSES.has(input.status)) {
+      throw new Error(`Import attempt ${attemptId} is finished. Cannot update status.`)
     }
 
     // Field by field: nothing the client sends beyond these reaches the update.

@@ -23,6 +23,16 @@
       "require": "./dist/src/crypto.js",
       "types": "./dist/src/crypto.d.ts"
     },
+    "./adr36": {
+      "import": "./dist/src/adr36.js",
+      "require": "./dist/src/adr36.js",
+      "types": "./dist/src/adr36.d.ts"
+    },
+    "./importOwnerProof": {
+      "import": "./dist/src/importOwnerProof.js",
+      "require": "./dist/src/importOwnerProof.js",
+      "types": "./dist/src/importOwnerProof.d.ts"
+    },
     "./pocket": {
       "import": "./dist/src/pocket.js",
       "require": "./dist/src/pocket.js",
@@ -56,6 +66,7 @@
     "test": "jest --runInBand"
   },
   "dependencies": {
+    "@cosmjs/amino": "^0.33.1",
     "@cosmjs/crypto": "^0.33.1",
     "@cosmjs/encoding": "^0.33.1",
     "@cosmjs/proto-signing": "^0.33.1",

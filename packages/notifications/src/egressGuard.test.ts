@@ -99,6 +99,15 @@ describe('assertSafeUrl', () => {
     expect(mockLookup).not.toHaveBeenCalled()
   })
 
+  it.each([
+    'https://user@discord.com/api/webhooks/1/x',
+    'https://user:pass@discord.com/api/webhooks/1/x',
+    'https://:pass@discord.com/api/webhooks/1/x',
+  ])('rejects a url with credentials without resolving: %s', async (url) => {
+    await expect(assertSafeUrl(url)).rejects.toThrow(/credentials/i)
+    expect(mockLookup).not.toHaveBeenCalled()
+  })
+
   it('rejects a malformed url', async () => {
     await expect(assertSafeUrl('not a url')).rejects.toThrow(/invalid/i)
   })

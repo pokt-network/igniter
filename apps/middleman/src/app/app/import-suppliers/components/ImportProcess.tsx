@@ -21,6 +21,7 @@ import {
 } from '@/lib/services/importSuppliers'
 import {
   CreateImportAttempt,
+  GetImportRequestMessage,
   UpdateImportAttemptStatus,
   CompleteImportAttempt,
   CancelPendingImportAttempts,
@@ -61,6 +62,13 @@ enum ImportProcessStep {
   Completed,
 }
 
+// Keplr returns the public key in base64; the provider and the middleman expect 66-char hex.
+function toHexPublicKey(pubKey: string): string {
+  if (/^[0-9a-fA-F]+$/.test(pubKey)) return pubKey
+  if (/^[A-Za-z0-9+/]+=*$/.test(pubKey)) return toHex(fromBase64(pubKey))
+  throw new Error('Public key is not in a recognized format (expected hex or base64)')
+}
+
 function stageSucceeded(stage: ImportStageStatus) {
   return stage === 'success'
 }
@@ -87,7 +95,10 @@ export function ImportProcess({
   const [currentStep, setCurrentStep] = useState<ImportProcessStep>(
     ImportProcessStep.RequestImport,
   )
-  const { signMessage, getPublicKey } = useWalletConnection()
+  const { signMessage, getPublicKey, connectedIdentity } = useWalletConnection()
+  // Importing an owner address other than the signed-in account takes one more signature, by
+  // that owner's wallet (the server decides; this only describes it).
+  const ownerIsOtherAccount = ownerAddress.toLowerCase() !== connectedIdentity?.toLowerCase()
   const settings = useApplicationSettings()
 
   // Data collected during the process
@@ -116,24 +127,33 @@ export function ImportProcess({
           provider.identity,
         )
 
+        // An owner address other than the login must sign the import request first; the server
+        // builds the message (null when the owner address is the login itself)
+        const proofMessage = await GetImportRequestMessage(ownerAddress, provider.identity)
+        const ownerProof = proofMessage === null ? undefined : {
+          message: proofMessage,
+          publicKey: toHexPublicKey(await getPublicKey(ownerAddress)),
+          signature: await signMessage(proofMessage, ownerAddress),
+        }
+
+        // Create the attempt record first: the server forwards the request only for it
+        const newAttemptId = await CreateImportAttempt(
+          ownerAddress,
+          provider.identity,
+          provider.id,
+        )
+        setAttemptId(newAttemptId)
+
         // Request import from provider
         const response = await requestImportSuppliers(
           provider.identity,
           ownerAddress,
           existingAddresses,
+          ownerProof,
         )
 
         setNonce(response.nonce)
         setMatchingSuppliers(response.matchingSuppliers)
-
-        // Create audit record
-        const newAttemptId = await CreateImportAttempt(
-          ownerAddress,
-          provider.identity,
-          provider.id,
-          response.nonce,
-        )
-        setAttemptId(newAttemptId)
 
         setImportStatus((prev) => ({
           ...prev,
@@ -172,18 +192,7 @@ export function ImportProcess({
         const pubKey = await getPublicKey(ownerAddress)
         const signature = await signMessage(nonce, ownerAddress)
 
-        // Convert public key to hex if needed (Keplr returns base64, provider expects 66-char hex)
-        const isHex = /^[0-9a-fA-F]+$/.test(pubKey)
-        const isBase64 = /^[A-Za-z0-9+/]+=*$/.test(pubKey)
-        let hexPubKey: string
-        if (isHex) {
-          hexPubKey = pubKey
-        } else if (isBase64) {
-          hexPubKey = toHex(fromBase64(pubKey))
-        } else {
-          throw new Error('Public key is not in a recognized format (expected hex or base64)')
-        }
-        setPublicKey(hexPubKey)
+        setPublicKey(toHexPublicKey(pubKey))
         setSignedNonce(signature)
 
         // Update attempt status
@@ -240,6 +249,7 @@ export function ImportProcess({
         const response = await submitImportSuppliers(
           provider.identity,
           ownerAddress,
+          nonce!,
           publicKey,
           signedNonce,
           settings!.delegatorRewardsAddress!,
@@ -415,6 +425,9 @@ export function ImportProcess({
         <div className="text-xs text-text-tertiary mt-2">
           <p>Click "Import" to start the import process:</p>
           <ol className="list-decimal list-inside mt-2 space-y-1">
+            {ownerIsOtherAccount && (
+              <li>Sign an import request with the owner address wallet, since it is not the account you signed in with</li>
+            )}
             <li>Request a verification challenge from the provider</li>
             <li>Sign the challenge with your wallet to prove ownership</li>
             <li>Complete the import and receive your suppliers</li>

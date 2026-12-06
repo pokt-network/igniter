@@ -46,6 +46,8 @@ WATCHDOG_ENV_VARS = [
 for o in objects:
     if o['metadata']['name'] == 'middleman-workflows-config':
         o['data']['PROVIDERS_CDN_URL'] = 'http://governance-nginx.default.svc.cluster.local/providers.json'
+        # Same owner as the middleman (k8s/apps/middleman/Tiltfile requires it to be set).
+        o['data']['OWNER_IDENTITY'] = os.getenv('MIDDLEMAN_OWNER_IDENTITY', '')
         if LOCALNET_ENABLED:
             o['data']['POKT_RPC_URL'] = 'http://validator:26657'
         for var in WATCHDOG_ENV_VARS:

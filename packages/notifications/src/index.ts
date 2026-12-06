@@ -25,6 +25,7 @@ export type {
   ChannelDeliveryResult,
 } from './dispatch'
 export {
+  isDiscordWebhookUrl,
   DiscordConfigSchema,
   TelegramConfigSchema,
   EmailRecipientsSchema,

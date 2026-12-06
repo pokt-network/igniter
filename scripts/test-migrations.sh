@@ -24,9 +24,15 @@ DB_URL="postgres://postgres:pw@127.0.0.1:${PORT}/igniter_migrations_test"
 cd "$ROOT/apps/middleman"
 MIGRATION_TEST_DATABASE_URL="$DB_URL" npx jest src/db/migrations.test.ts
 
+# The import attempt lookup the provider-rpc route relies on: a user's own attempts, newest first.
+MIGRATION_TEST_DATABASE_URL="$DB_URL" npx jest src/lib/dal/importSupplierAttempts.pg.test.ts
+
 # The dispatcher's queue query (ordering + LIMIT) on the same migrated schema.
 cd "$ROOT/apps/middleman-workflows"
 MIGRATION_TEST_DATABASE_URL="$DB_URL" npx jest src/lib/dal/transaction.dispatch.pg.test.ts
 
 # The failure-effects outbox (0022): every CAS on the outbox columns, the notify fence, the CHECKs.
 MIGRATION_TEST_DATABASE_URL="$DB_URL" npx jest src/lib/dal/transaction.failureEffects.pg.test.ts
+
+# The startup step that disables notification channels not created by the owner.
+MIGRATION_TEST_DATABASE_URL="$DB_URL" npx jest src/lib/dal/notifications.pg.test.ts

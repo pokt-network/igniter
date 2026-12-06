@@ -12,6 +12,9 @@ import {getLogger, redactObject} from "@igniter/logger";
 import {withLogging} from "@/lib/logging/withLogging";
 import {PROVIDER_FETCH_INIT, ProviderResponseError, readProviderJson} from "@igniter/commons/providerFetch";
 import {claimRelease, markDeliveriesReleased, recordDelivery} from "@/lib/dal/supplierDeliveries";
+import {listOwn, markFailed, setNonce} from "@/lib/dal/importSupplierAttempts";
+import {verifyImportOwnerProof} from "@igniter/commons/importOwnerProof";
+import {ImportAttemptStatus} from "@igniter/db/middleman/enums";
 
 const log = getLogger(['middleman', 'provider-rpc'])
 
@@ -26,6 +29,22 @@ const DELEGATOR_TERMS_PATHS = new Set([
 // A real delivery (recorded for this user) and the browser release (only of this user's deliveries).
 const DELIVERY_PATH = '/api/suppliers?simulate=false';
 const RELEASE_PATH = '/api/suppliers/release';
+
+// The import paths. The provider keys an import request by owner address and this middleman, not by
+// the user, so each one is forwarded only for the caller's own import attempt, and a request for an
+// owner address other than the caller's login only with that owner's signed proof (see below).
+const IMPORT_REQUEST_PATH = '/api/import-suppliers/request';
+const IMPORT_SUBMIT_PATH = '/api/import-suppliers/submit';
+const IMPORT_STATUS_PATH = '/api/import-suppliers/status';
+const IMPORT_PATHS = new Set([IMPORT_REQUEST_PATH, IMPORT_SUBMIT_PATH, IMPORT_STATUS_PATH]);
+
+function jsonError(status: number, error: string) {
+  return new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+function importRefused() {
+  return jsonError(403, 'This import is not the current one for this owner address. Start a new import.');
+}
 
 // The only provider endpoints the middleman UI calls through this route
 // (lib/services/provider.ts and lib/services/importSuppliers.ts). Matched as exact
@@ -144,10 +163,98 @@ export const POST = withLogging(async (request: Request) => {
     }
   }
 
+  // An import call is forwarded only for the caller's own attempt (created by CreateImportAttempt
+  // before the request); other users' attempts for the same owner address are not looked at:
+  // - request: for an owner address that is not the caller's login, the owner wallet must have
+  //   signed the import request message (GetImportRequestMessage) naming this caller, this
+  //   middleman and the provider. The caller's newest attempt must be new (no nonce yet); the
+  //   provider's nonce is written to it below. The provider gets the requester and the proof too,
+  //   and checks them again.
+  // - submit: the nonce sent must be the caller's newest attempt's (the provider cancels an owner's
+  //   older request when a new one is made, so only the newest can be submitted).
+  // - status: the nonce sent must be one of the caller's attempts. A call without a nonce is
+  //   refused, since the provider would answer its latest request for the owner, whoever made it.
+  // The owner address and nonce sent on are the attempt's, written after the client data.
+  let importAttemptId: number | undefined;
+  if (IMPORT_PATHS.has(validatedData.path)) {
+    const sent = (validatedData.data && typeof validatedData.data === 'object' ? validatedData.data : {}) as Record<string, unknown>;
+    if (typeof sent.ownerAddress !== 'string' || sent.ownerAddress === '') {
+      return new Response("Invalid request payload", {status: 400});
+    }
+    const needsOwnerProof = validatedData.path === IMPORT_REQUEST_PATH && sent.ownerAddress !== userIdentity;
+    if (needsOwnerProof) {
+      const proof = await verifyImportOwnerProof(sent.ownerProof, {
+        owner: sent.ownerAddress,
+        provider: provider.identity,
+        middleman: identity,
+        requester: userIdentity,
+      });
+      if (!proof.ok) {
+        log.info('provider-rpc import request refused', { provider: provider.identity, ownerAddress: sent.ownerAddress, user: userIdentity, reason: proof.reason })
+        // The caller's new attempt for this import will never get a nonce: close it, so the audit
+        // record does not show an import still in progress.
+        try {
+          const [newest] = await listOwn(userIdentity, sent.ownerAddress, provider.identity);
+          if (newest && newest.nonce === null && newest.status === ImportAttemptStatus.Initiated) {
+            await markFailed(newest.id, 'The owner address did not sign the import request');
+          }
+        } catch (error) {
+          log.error('provider-rpc import attempt update failed', { provider: provider.identity, error })
+        }
+        return jsonError(403, 'The owner address did not sign this import request. Sign it with the owner address wallet and try again.');
+      }
+    }
+    let own: Awaited<ReturnType<typeof listOwn>>;
+    try {
+      own = await listOwn(userIdentity, sent.ownerAddress, provider.identity);
+    } catch (error) {
+      log.error('provider-rpc import attempt lookup failed', { provider: provider.identity, error })
+      return new Response("Unable to load the import attempt", {status: 500});
+    }
+    const attempt = validatedData.path === IMPORT_STATUS_PATH
+      ? own.find((a) => typeof sent.nonce === 'string' && a.nonce === sent.nonce)
+      : own[0];
+    const current = attempt !== undefined && (validatedData.path === IMPORT_REQUEST_PATH
+      ? attempt.nonce === null && attempt.status === ImportAttemptStatus.Initiated
+      : typeof sent.nonce === 'string' && attempt.nonce === sent.nonce);
+    if (!attempt || !current) {
+      log.warn('provider-rpc import refused: not the caller current attempt', { provider: provider.identity, path: validatedData.path, user: userIdentity })
+      return importRefused();
+    }
+    importAttemptId = attempt.id;
+    const { nonce: _clientNonce, ownerProof: _clientProof, ...rest } = sent;
+    if (validatedData.path === IMPORT_STATUS_PATH) {
+      validatedData.data = { ...rest, ownerAddress: attempt.ownerAddress, nonce: attempt.nonce };
+    } else if (validatedData.path === IMPORT_REQUEST_PATH) {
+      // Only the proof's three fields go on, as verified above.
+      const proof = sent.ownerProof as { message: string; publicKey: string; signature: string };
+      validatedData.data = {
+        ...rest,
+        ownerAddress: attempt.ownerAddress,
+        requester: userIdentity,
+        ...(needsOwnerProof && { ownerProof: { message: proof.message, publicKey: proof.publicKey, signature: proof.signature } }),
+      };
+    } else {
+      validatedData.data = { ...rest, ownerAddress: attempt.ownerAddress };
+    }
+  }
+
+  // Marks the caller's attempt failed when the provider did not create a request for it.
+  let importNonceWritten = false;
+  const failImportAttempt = async () => {
+    if (validatedData.path !== IMPORT_REQUEST_PATH || importAttemptId === undefined || importNonceWritten) return;
+    try {
+      await markFailed(importAttemptId, 'The provider did not accept the import request');
+    } catch (error) {
+      log.error('provider-rpc import attempt update failed', { provider: provider.identity, error })
+    }
+  };
+
   try {
     const signatureBuffer = await signPayload(JSON.stringify(validatedData.data));
     signature = signatureBuffer.toString('base64');
   } catch (error) {
+    await failImportAttempt();
     log.error('provider-rpc payload signing failed', { provider: provider.identity, error })
     return new Response("There has been an error while signing the payload.", {status: 500});
   }
@@ -168,6 +275,27 @@ export const POST = withLogging(async (request: Request) => {
 
     // Never follows a redirect; the body must be JSON and at most 2 MB.
     const responseBody = await readProviderJson(response);
+
+    if (validatedData.path === IMPORT_REQUEST_PATH && importAttemptId !== undefined) {
+      const nonce = (responseBody as { data?: { nonce?: unknown } } | null)?.data?.nonce;
+      if (!response.ok) {
+        await failImportAttempt();
+      } else if (typeof nonce !== 'string' || nonce === '') {
+        // A success without a nonce cannot be submitted later: report it instead of passing it on.
+        await failImportAttempt();
+        log.warn('provider-rpc import request answered without a nonce', { provider: provider.identity })
+        return jsonError(502, 'The provider answered the import request without a nonce.');
+      } else {
+        try {
+          await setNonce(importAttemptId, nonce);
+          importNonceWritten = true;
+        } catch (error) {
+          // Without the nonce on the attempt, its submit would be refused: report the failure now.
+          log.error('provider-rpc import attempt nonce write failed', { provider: provider.identity, error })
+          return new Response("Unable to record the import attempt", {status: 500});
+        }
+      }
+    }
 
     if (response.ok) {
       try {
@@ -203,6 +331,7 @@ export const POST = withLogging(async (request: Request) => {
       headers: { 'Content-Type': 'application/json' },
     });
   } catch (error) {
+    await failImportAttempt();
     if (error instanceof ProviderResponseError) {
       log.warn('provider-rpc provider reply refused', { provider: provider.identity, path: validatedData.path, reason: error.message })
       return new Response("Bad reply from the provider", {status: 502});
