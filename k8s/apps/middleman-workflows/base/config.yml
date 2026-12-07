@@ -10,6 +10,9 @@ data:
   TEMPORAL_TASK_QUEUE: "REPLACE_IN_ENVIRONMENT"
   TEMPORAL_WORKFLOW_RETENTION: "REPLACE_IN_ENVIRONMENT"
   POKT_RPC_URL: "REPLACE_IN_ENVIRONMENT"
+  # The middleman OWNER_IDENTITY (same value). Only channels this identity created are delivered to;
+  # when unset, no notification channel is delivered to.
+  OWNER_IDENTITY: "REPLACE_IN_ENVIRONMENT"
   # Schedule interval overrides (optional — defaults are in bootstrap.ts)
   # SCHEDULE_PROVIDER_STATUS_INTERVAL: "1m"
   # SCHEDULE_EXECUTE_PENDING_TX_INTERVAL: "10s"

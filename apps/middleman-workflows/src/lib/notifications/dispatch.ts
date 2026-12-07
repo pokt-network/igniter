@@ -4,14 +4,18 @@ import type { DispatchChannel, ChannelDeliveryResult } from '@igniter/notificati
 import { DEFAULT_NOTIFICATION_FLAGS } from '@igniter/db/middleman/schema'
 import type { NotificationEventType } from '@igniter/db/middleman/schema'
 import type DAL from '@/lib/dal/DAL'
+import { ownerIdentity } from '@/config/ownerIdentity'
 import { buildNotificationMessage } from './messageBuilder'
 
 // Minimal structural logger so this works with both the Temporal activity `log`
 // and @igniter/logger's Logger (their concrete types differ).
 interface DispatchLogger {
   info(message: string, meta?: Record<string, unknown>): void
+  warn(message: string, meta?: Record<string, unknown>): void
   error(message: string, meta?: Record<string, unknown>): void
 }
+
+let warnedOwnerUnset = false
 
 export interface UserNotificationEvent {
   type: NotificationEventType
@@ -38,8 +42,18 @@ export async function dispatchUserNotification(
   // and must show the event even when no channels resolve.
   let results: ChannelDeliveryResult[] = []
   try {
-    const all = await dal.notifications.loadEnabledChannelsForOwner(event.ownerIdentity)
+    // External channels are configured by the owner only, so only channels the owner created are
+    // delivered to. Without a configured owner, no channel is delivered to.
+    const owner = ownerIdentity()
+    if (!owner && !warnedOwnerUnset) {
+      warnedOwnerUnset = true
+      logger.warn('dispatchUserNotification: OWNER_IDENTITY is not set; external channels are not delivered to')
+    }
+    const all = owner && event.ownerIdentity === owner
+      ? await dal.notifications.loadEnabledChannelsForOwner(owner)
+      : []
     const channels = all.filter((c) => {
+      if (c.createdBy !== owner) return false
       const flags = { ...DEFAULT_NOTIFICATION_FLAGS, ...(c.notificationFlags ?? {}) }
       return flags[event.type] ?? false
     })

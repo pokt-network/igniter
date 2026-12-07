@@ -21,6 +21,7 @@ import DAL from '@/lib/dal/DAL'
 import { ProviderService } from '@/lib/provider'
 import { assertDnsAvailable, createGovernanceRegistry, governanceSourceUrl } from '@igniter/commons/governance'
 import { urlError } from '@/lib/governance/providersSync'
+import { deleteUserRoleChannels } from '@/lib/notifications/deleteUserRoleChannels'
 
 const logger = getLogger()
 
@@ -91,6 +92,8 @@ export async function setupTemporalWorker() {
   const dal = new DAL(dbClient, logger)
 
   await waitForAppBootstrap(dal, logger)
+
+  await deleteUserRoleChannels(dal, logger)
 
   // Read Pocket URLs from DB settings, seed from ENV if not yet set
   let settings = await dal.appSettings.getFirst()

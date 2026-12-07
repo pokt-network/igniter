@@ -33,7 +33,7 @@ jest.mock('@igniter/commons/crypto', () => ({
   verifySignature: async () => true,
   pubkeyToAddress: () => OWNER,
 }))
-jest.mock('@/lib/adr36', () => ({ verifyAdr36Signature: async () => true }))
+jest.mock('@igniter/commons/adr36', () => ({ verifyAdr36Signature: async () => true }))
 
 // What each route needs after the gate to reach its normal success.
 jest.mock('@/lib/dal/addressGroups', () => ({

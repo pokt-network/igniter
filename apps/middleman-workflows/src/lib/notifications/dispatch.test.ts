@@ -11,13 +11,17 @@ jest.mock('@igniter/notifications', () => ({
 
 const mockDispatchToChannels = dispatchToChannels as jest.MockedFunction<typeof dispatchToChannels>
 
+const OWNER = 'pokt1' + 'o'.repeat(38)
+const OTHER_USER = 'pokt1' + 'u'.repeat(38)
+
 function makeChannel(overrides: Record<string, unknown> = {}) {
   return {
     id: 1,
     name: 'my discord',
     type: 'discord',
-    config: { webhookUrl: 'https://discord.example/hook' },
+    config: { webhookUrl: 'https://discord.com/api/webhooks/1/hook' },
     notificationFlags: null,
+    createdBy: OWNER,
     ...overrides,
   }
 }
@@ -31,17 +35,25 @@ function makeDal(channels: unknown[] | Error) {
   return { dal: dal as unknown as DAL, loadEnabledChannelsForOwner, insertEvent }
 }
 
-const logger = { info: jest.fn(), error: jest.fn() }
+const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() }
 
 const event = {
   type: 'stake' as const,
-  ownerIdentity: 'pokt1owner',
+  ownerIdentity: OWNER,
   metadata: { outcome: 'success' },
 }
+
+const originalOwner = process.env.OWNER_IDENTITY
 
 beforeEach(() => {
   jest.clearAllMocks()
   mockDispatchToChannels.mockResolvedValue([])
+  process.env.OWNER_IDENTITY = OWNER
+})
+
+afterAll(() => {
+  if (originalOwner === undefined) delete process.env.OWNER_IDENTITY
+  else process.env.OWNER_IDENTITY = originalOwner
 })
 
 describe('dispatchUserNotification', () => {
@@ -53,7 +65,7 @@ describe('dispatchUserNotification', () => {
     expect(insertEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'stake',
-        createdBy: 'pokt1owner',
+        createdBy: OWNER,
         metadata: { outcome: 'success' },
         channels: [],
       }),
@@ -122,5 +134,33 @@ describe('dispatchUserNotification', () => {
     await dispatchUserNotification(dal, logger, event)
     expect(mockDispatchToChannels).not.toHaveBeenCalled()
     expect(insertEvent).toHaveBeenCalledWith(expect.objectContaining({ channels: [] }))
+  })
+})
+
+describe('dispatchUserNotification: external channels are the owner only', () => {
+  it('does not deliver an event of another wallet to external channels, and still persists it', async () => {
+    const { dal, loadEnabledChannelsForOwner, insertEvent } = makeDal([makeChannel({ createdBy: OTHER_USER })])
+    await dispatchUserNotification(dal, logger, { ...event, ownerIdentity: OTHER_USER })
+    expect(loadEnabledChannelsForOwner).not.toHaveBeenCalled()
+    expect(mockDispatchToChannels).not.toHaveBeenCalled()
+    expect(insertEvent).toHaveBeenCalledWith(expect.objectContaining({ createdBy: OTHER_USER, channels: [] }))
+  })
+
+  it('skips a loaded channel not created by the owner', async () => {
+    const { dal } = makeDal([makeChannel({ id: 1, createdBy: OTHER_USER }), makeChannel({ id: 2 })])
+    await dispatchUserNotification(dal, logger, event)
+    const [channels] = mockDispatchToChannels.mock.calls[0]!
+    expect(channels.map((c) => c.id)).toEqual([2])
+  })
+
+  it('delivers to no external channel when OWNER_IDENTITY is unset, warns once, and still persists', async () => {
+    delete process.env.OWNER_IDENTITY
+    const { dal, loadEnabledChannelsForOwner, insertEvent } = makeDal([makeChannel()])
+    await dispatchUserNotification(dal, logger, event)
+    await dispatchUserNotification(dal, logger, event)
+    expect(loadEnabledChannelsForOwner).not.toHaveBeenCalled()
+    expect(mockDispatchToChannels).not.toHaveBeenCalled()
+    expect(insertEvent).toHaveBeenCalledTimes(2)
+    expect(logger.warn).toHaveBeenCalledTimes(1)
   })
 })

@@ -3,11 +3,12 @@ import { fromHex, fromBase64 } from '@cosmjs/encoding'
 import { serializeSignDoc, type StdSignDoc } from '@cosmjs/amino'
 import { getLogger } from '@igniter/logger'
 
-const log = getLogger(['provider', 'adr36'])
+const log = getLogger(['commons', 'adr36'])
 
 /**
  * Verifies an ADR-36 signature as produced by Keplr's signArbitrary.
  * Keplr wraps the message in a StdSignDoc with sign/MsgSignData before signing.
+ * Shared by the provider (import submit) and the middleman (import request owner proof).
  */
 export async function verifyAdr36Signature(
   payload: string,

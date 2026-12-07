@@ -1,7 +1,7 @@
 'use server'
 
 import { z } from 'zod'
-import { requireAuth } from '@/lib/utils/actions'
+import { requireAdmin, requireAuth } from '@/lib/utils/actions'
 import { NOTIFICATION_EVENT_TYPES, NotificationChannelType } from '@igniter/db/middleman/enums'
 import type {
   NotificationChannel,
@@ -48,8 +48,20 @@ async function run<T>(fn: () => Promise<T>): Promise<ActionResult<T>> {
     log[level]('notification channel action failed', { error: e, cause: (e as Error)?.cause })
     const dbFailure = describeDatabaseFailure(e)
     if (dbFailure) return { success: false, error: { message: dbFailure.message } }
+    // A validation failure's own message is its issues as JSON: show the first issue's text.
+    if (e instanceof z.ZodError) {
+      return { success: false, error: { message: e.issues[0]?.message ?? 'Invalid input' } }
+    }
     return { success: false, error: { message: e instanceof Error ? e.message : String(e) } }
   }
+}
+
+// Channel configuration is owner-only: a channel makes this server send outbound requests to the
+// destination it names. The caller must be the owner before anything else runs. The event history
+// and the bell (below) stay per-wallet for every logged-in user.
+async function requireOwnerIdentity(): Promise<string> {
+  await requireAdmin()
+  return requireAuth()
 }
 
 const BaseChannelSchema = z.object({
@@ -103,12 +115,12 @@ async function sendTestMessage(type: NotificationChannelType, config: Notificati
 }
 
 export async function ListNotificationChannels() {
-  return run(async () => dal.listChannels(await requireAuth()))
+  return run(async () => dal.listChannels(await requireOwnerIdentity()))
 }
 
 export async function GetNotificationChannel(id: number) {
   return run(async () => {
-    const userIdentity = await requireAuth()
+    const userIdentity = await requireOwnerIdentity()
     const channel = await dal.getChannel(id, userIdentity)
     if (!channel) throw new Error('Notification channel not found')
     return blankChannelSecrets(channel)
@@ -123,7 +135,7 @@ export async function CreateNotificationChannel(data: {
   notificationFlags?: NotificationFlags
 }) {
   return run(async () => {
-    const userIdentity = await requireAuth()
+    const userIdentity = await requireOwnerIdentity()
     const base = BaseChannelSchema.parse(data)
     const config = validateConfig(base.type, data.config)
 
@@ -148,7 +160,7 @@ export async function UpdateNotificationChannel(
   },
 ) {
   return run(async () => {
-    const userIdentity = await requireAuth()
+    const userIdentity = await requireOwnerIdentity()
     const existing = await dal.getChannel(id, userIdentity)
     if (!existing) throw new Error('Notification channel not found')
 
@@ -177,7 +189,7 @@ export async function UpdateNotificationChannel(
 
 export async function DeleteNotificationChannel(id: number) {
   return run(async () => {
-    const userIdentity = await requireAuth()
+    const userIdentity = await requireOwnerIdentity()
     return dal.deleteChannel(id, userIdentity)
   })
 }
@@ -190,7 +202,7 @@ export async function TestNotificationChannelConfig(data: {
   channelId?: number
 }) {
   return run(async () => {
-    const userIdentity = await requireAuth()
+    const userIdentity = await requireOwnerIdentity()
     let rawConfig = data.config
     if (data.channelId !== undefined) {
       const existing = await dal.getChannel(data.channelId, userIdentity)
@@ -203,7 +215,7 @@ export async function TestNotificationChannelConfig(data: {
 
 export async function TestNotificationChannel(id: number) {
   return run(async () => {
-    const userIdentity = await requireAuth()
+    const userIdentity = await requireOwnerIdentity()
     const channel = await dal.getChannel(id, userIdentity)
     if (!channel) throw new Error('Notification channel not found')
     await sendTestMessage(channel.type, channel.config)
