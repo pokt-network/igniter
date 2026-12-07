@@ -197,9 +197,7 @@ export function ImportProcess({
 
         // Update attempt status
         if (attemptId) {
-          await UpdateImportAttemptStatus(attemptId, ImportAttemptStatus.Signed, {
-            signedAt: new Date(),
-          })
+          await UpdateImportAttemptStatus(attemptId, ImportAttemptStatus.Signed)
         }
 
         setImportStatus((prev) => ({
@@ -236,13 +234,7 @@ export function ImportProcess({
       try {
         // Update attempt status to submitted
         if (attemptId) {
-          await UpdateImportAttemptStatus(
-            attemptId,
-            ImportAttemptStatus.Submitted,
-            {
-              submittedAt: new Date(),
-            },
-          )
+          await UpdateImportAttemptStatus(attemptId, ImportAttemptStatus.Submitted)
         }
 
         // Submit to provider

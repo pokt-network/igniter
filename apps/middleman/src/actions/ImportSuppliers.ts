@@ -80,6 +80,10 @@ export async function CreateImportAttempt(
   return runWithRequestContext(async () => {
     const userIdentity = await requireAuth()
 
+    if (!isPoktAddress(ownerAddress)) {
+      throw new Error('The owner address is not a valid pokt address')
+    }
+
     // The provider identity comes from the client: only a provider in the governance source is accepted.
     if (!(await governance.resolve(providerIdentity))) {
       throw new Error('The provider is not in the governance source')
@@ -111,23 +115,17 @@ const UpdateImportAttemptStatusSchema = z.object({
     message: 'An import attempt is completed only from the provider result',
   }),
   data: z.object({
-    signedAt: z.date().optional(),
-    submittedAt: z.date().optional(),
-    completedAt: z.date().optional(),
     errorMessage: z.string().max(1000).optional(),
   }).strict().optional(),
 }).strict()
 
 /**
- * Updates the status of an import attempt.
+ * Updates the status of an import attempt. The transition timestamps are set here, not by the client.
  */
 export async function UpdateImportAttemptStatus(
   attemptId: number,
   status: ImportAttemptStatus,
   data?: {
-    signedAt?: Date
-    submittedAt?: Date
-    completedAt?: Date
     errorMessage?: string
   },
 ): Promise<void> {
@@ -139,18 +137,28 @@ export async function UpdateImportAttemptStatus(
     if (attempt.status === ImportAttemptStatus.Submitted) {
       throw new Error(`Import attempt ${attemptId} already submitted. Cannot update status.`)
     }
+    // A completed import is settled from the provider result and is not changed afterwards.
+    if (attempt.status === ImportAttemptStatus.Completed) {
+      throw new Error(`Import attempt ${attemptId} is completed. Cannot update status.`)
+    }
     // A finished attempt stays finished: the route marks a refused request failed, and the client
     // must not turn that audit record (or a completed one) back into a pending import.
     if (FINAL_STATUSES.has(attempt.status) && !FINAL_STATUSES.has(input.status)) {
       throw new Error(`Import attempt ${attemptId} is finished. Cannot update status.`)
     }
+    // The nonce is written by the provider-rpc route when the provider answers the request; an
+    // attempt without one has no provider request to submit.
+    if (input.status === ImportAttemptStatus.Submitted && !attempt.nonce) {
+      throw new Error(`Import attempt ${attemptId} has no nonce. Cannot submit it.`)
+    }
 
+    const now = new Date()
     // Field by field: nothing the client sends beyond these reaches the update.
     await importAttemptsDal.update(attemptId, {
       status: input.status,
-      ...(input.data?.signedAt !== undefined && { signedAt: input.data.signedAt }),
-      ...(input.data?.submittedAt !== undefined && { submittedAt: input.data.submittedAt }),
-      ...(input.data?.completedAt !== undefined && { completedAt: input.data.completedAt }),
+      ...(input.status === ImportAttemptStatus.Signed && { signedAt: now }),
+      ...(input.status === ImportAttemptStatus.Submitted && { submittedAt: now }),
+      ...(FINAL_STATUSES.has(input.status) && { completedAt: now }),
       ...(input.data?.errorMessage !== undefined && { errorMessage: input.data.errorMessage }),
     })
     log.info('import attempt status updated', { attemptId, status: input.status })
