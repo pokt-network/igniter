@@ -103,15 +103,27 @@ describe('CreateImportAttempt', () => {
 
   it('rejects a provider identity the governance source does not list', async () => {
     resolveGovernance.mockResolvedValue(null)
-    await expect(CreateImportAttempt('pokt1owner', 'pokt1other', 9)).rejects.toThrow('not in the governance source')
+    await expect(CreateImportAttempt(OWNER, 'pokt1other', 9)).rejects.toThrow('not in the governance source')
     expect(create).not.toHaveBeenCalled()
   })
 
   it('creates the attempt for a governance provider, without a nonce from the client', async () => {
     resolveGovernance.mockResolvedValue({ identity: 'pokt1provider', url: 'https://p.example' })
-    await expect(CreateImportAttempt('pokt1owner', 'pokt1provider', 9)).resolves.toBe(5)
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ providerIdentity: 'pokt1provider', userIdentity: 'pokt1caller' }))
+    await expect(CreateImportAttempt(OWNER, 'pokt1provider', 9)).resolves.toBe(5)
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ ownerAddress: OWNER, providerIdentity: 'pokt1provider', userIdentity: 'pokt1caller' }))
     expect(create.mock.calls[0]![0]).not.toHaveProperty('nonce')
+  })
+
+  it.each([
+    ['a placeholder', 'pokt1owner'],
+    ['a SQL fragment', "' OR '1'='1"],
+    ['an empty string', ''],
+    ['another bech32 prefix', toBech32('cosmos', new Uint8Array(20).fill(1))],
+    ['a bad checksum', OWNER.slice(0, -1) + (OWNER.endsWith('q') ? 'p' : 'q')],
+    ['a non-string', 42 as unknown as string],
+  ])('rejects %s as the owner address before any write', async (_label, ownerAddress) => {
+    await expect(CreateImportAttempt(ownerAddress, 'pokt1provider', 9)).rejects.toThrow('not a valid pokt address')
+    expect(create).not.toHaveBeenCalled()
   })
 })
 
@@ -252,10 +264,35 @@ describe('UpdateImportAttemptStatus', () => {
     getById.mockResolvedValue(attempt({ status: ImportAttemptStatus.Initiated }))
   })
 
-  it('writes the status and the known date fields', async () => {
-    const signedAt = new Date('2026-01-15T00:00:00Z')
-    await UpdateImportAttemptStatus(5, ImportAttemptStatus.Signed, { signedAt })
-    expect(update).toHaveBeenCalledWith(5, { status: ImportAttemptStatus.Signed, signedAt })
+  it('sets signedAt on the server when the attempt is signed', async () => {
+    const before = Date.now()
+    await UpdateImportAttemptStatus(5, ImportAttemptStatus.Signed)
+    expect(update).toHaveBeenCalledWith(5, { status: ImportAttemptStatus.Signed, signedAt: expect.any(Date) })
+    expect(update.mock.calls[0]![1].signedAt.getTime()).toBeGreaterThanOrEqual(before)
+  })
+
+  it('sets submittedAt on the server when an attempt with a nonce is submitted', async () => {
+    getById.mockResolvedValue(attempt({ status: ImportAttemptStatus.Signed }))
+    await UpdateImportAttemptStatus(5, ImportAttemptStatus.Submitted)
+    expect(update).toHaveBeenCalledWith(5, { status: ImportAttemptStatus.Submitted, submittedAt: expect.any(Date) })
+  })
+
+  it('refuses to submit an attempt the provider gave no nonce for', async () => {
+    getById.mockResolvedValue(attempt({ status: ImportAttemptStatus.Signed, nonce: null }))
+    await expect(UpdateImportAttemptStatus(5, ImportAttemptStatus.Submitted)).rejects.toThrow('no nonce')
+    getById.mockResolvedValue(attempt({ status: ImportAttemptStatus.Initiated, nonce: null }))
+    await expect(UpdateImportAttemptStatus(5, ImportAttemptStatus.Submitted)).rejects.toThrow('no nonce')
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it.each([ImportAttemptStatus.Failed, ImportAttemptStatus.Cancelled])('sets completedAt on the server when the attempt is %s', async (to) => {
+    await UpdateImportAttemptStatus(5, to)
+    expect(update).toHaveBeenCalledWith(5, { status: to, completedAt: expect.any(Date) })
+  })
+
+  it.each(['signedAt', 'submittedAt', 'completedAt'])('refuses a %s sent by the client', async (field) => {
+    await expect(UpdateImportAttemptStatus(5, ImportAttemptStatus.Signed, { [field]: new Date() } as never)).rejects.toThrow()
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('refuses a status outside the enum', async () => {
@@ -274,14 +311,20 @@ describe('UpdateImportAttemptStatus', () => {
     [ImportAttemptStatus.Completed, ImportAttemptStatus.Submitted],
   ])('refuses to make a %s attempt pending again (%s)', async (from, to) => {
     getById.mockResolvedValue(attempt({ status: from }))
-    await expect(UpdateImportAttemptStatus(5, to)).rejects.toThrow('is finished')
+    await expect(UpdateImportAttemptStatus(5, to)).rejects.toThrow(/is (finished|completed)/)
     expect(update).not.toHaveBeenCalled()
   })
 
   it('still lets a finished attempt be marked failed', async () => {
     getById.mockResolvedValue(attempt({ status: ImportAttemptStatus.Failed }))
     await UpdateImportAttemptStatus(5, ImportAttemptStatus.Failed, { errorMessage: 'again' })
-    expect(update).toHaveBeenCalledWith(5, { status: ImportAttemptStatus.Failed, errorMessage: 'again' })
+    expect(update).toHaveBeenCalledWith(5, { status: ImportAttemptStatus.Failed, completedAt: expect.any(Date), errorMessage: 'again' })
+  })
+
+  it.each([ImportAttemptStatus.Failed, ImportAttemptStatus.Cancelled])('refuses to move a completed attempt to %s', async (to) => {
+    getById.mockResolvedValue(attempt({ status: ImportAttemptStatus.Completed }))
+    await expect(UpdateImportAttemptStatus(5, to)).rejects.toThrow('is completed')
+    expect(update).not.toHaveBeenCalled()
   })
 
   it('refuses unknown fields in data', async () => {
@@ -291,8 +334,7 @@ describe('UpdateImportAttemptStatus', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
-  it('refuses a date field that is not a date and an over-long error message', async () => {
-    await expect(UpdateImportAttemptStatus(5, ImportAttemptStatus.Signed, { signedAt: 'yesterday' } as never)).rejects.toThrow()
+  it('refuses an over-long error message', async () => {
     await expect(UpdateImportAttemptStatus(5, ImportAttemptStatus.Failed, { errorMessage: 'x'.repeat(1001) })).rejects.toThrow()
     expect(update).not.toHaveBeenCalled()
   })

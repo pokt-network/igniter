@@ -1,5 +1,24 @@
-import { proxyActivities, log } from '@temporalio/workflow'
+import { proxyActivities, log, patched } from '@temporalio/workflow'
 import type { importSupplierRecoveryActivities } from '@/activities/importSupplierRecovery'
+
+/**
+ * Closes, without asking the provider, the submitted attempts that cannot be recovered (no nonce, or
+ * older than SUBMITTED_ATTEMPT_MAX_AGE_MS). A run recorded before this patch replays the old loop.
+ * REMOVAL: one release after it ships.
+ */
+const PATCH_CLOSE_UNRECOVERABLE = 'import-recovery-close-unrecoverable'
+
+// A submitted attempt the provider has not settled within this window is closed as failed.
+const SUBMITTED_ATTEMPT_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
+/**
+ * The attempt's submit time (or creation time when it has none) in ms, or NaN when neither is set.
+ * Activity results reach the workflow as JSON, so the dates arrive as ISO strings.
+ */
+function attemptSubmittedAtMs(attempt: { submittedAt: Date | string | null; createdAt: Date | string | null }): number {
+  const at = attempt.submittedAt ?? attempt.createdAt
+  return at === null ? NaN : new Date(at).getTime()
+}
 
 /**
  * ImportSupplierRecovery workflow runs periodically to recover from failed imports.
@@ -41,7 +60,35 @@ export async function ImportSupplierRecovery() {
   let recovered = 0
   let failed = 0
 
+  const closeUnrecoverable = patched(PATCH_CLOSE_UNRECOVERABLE)
+
   for (const attempt of pendingAttempts) {
+    // Without a nonce the provider would answer its latest request for the owner, which may not be
+    // this attempt's: such an attempt cannot be recovered.
+    if (closeUnrecoverable && !attempt.nonce) {
+      log.warn(`Import attempt ${attempt.id} has no nonce, marking it failed`, { attemptId: attempt.id })
+      try {
+        await markAttemptFailed(attempt.id, 'The import attempt has no provider request to recover')
+        failed++
+      } catch (error) {
+        log.error(`Error marking import attempt ${attempt.id} failed`, { error: (error as Error).message })
+      }
+      continue
+    }
+
+    // Date.now() is deterministic in the workflow sandbox (the current workflow task's time).
+    const submittedAtMs = attemptSubmittedAtMs(attempt)
+    if (closeUnrecoverable && !(Date.now() - submittedAtMs <= SUBMITTED_ATTEMPT_MAX_AGE_MS)) {
+      log.warn(`Import attempt ${attempt.id} was not settled in time, marking it failed`, { attemptId: attempt.id })
+      try {
+        await markAttemptFailed(attempt.id, 'The import was not completed in time')
+        failed++
+      } catch (error) {
+        log.error(`Error marking import attempt ${attempt.id} failed`, { error: (error as Error).message })
+      }
+      continue
+    }
+
     try {
       log.info(`Checking import status for attempt ${attempt.id}`, {
         attemptId: attempt.id,
