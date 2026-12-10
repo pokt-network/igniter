@@ -1,4 +1,4 @@
-FROM node:24.22.1-slim AS tools
+FROM node:24.24.0-slim AS tools
 
 ENV HOSTNAME="0.0.0.0"
 ENV PNPM_HOME="/pnpm"
@@ -57,7 +57,7 @@ RUN pnpm install --frozen-lockfile --filter=igniter --filter=@igniter/db
 # A fresh base image: no build tools, no sources, no full node_modules. Only
 # the Next.js standalone output, the migration files, and pnpm (the compose
 # migration service and the k8s initContainer run `pnpm run ...`).
-FROM node:24.22.1-slim AS runner
+FROM node:24.24.0-slim AS runner
 
 ENV HOSTNAME="0.0.0.0"
 ENV PNPM_HOME="/pnpm"
