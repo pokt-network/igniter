@@ -180,10 +180,15 @@ export const POST = withLogging(async (
       )
     }
 
-    // Get the matching suppliers again to ensure they're still unassigned.
+    // Assign only the suppliers agreed at request time. Re-querying by owner
+    // alone would also return suppliers already delivered to another
+    // delegator and suppliers that appeared after the owner agreed, and
+    // assigning them would overwrite their rev-share and rewards terms.
     // Suppliers in a private group, or in a group linked to other owners, are
     // not handed to a delegator (same rule as /api/suppliers).
+    const agreedAddresses = new Set(pendingRequest.matchingSupplierAddresses ?? [])
     const matchingSuppliers = (await findSuppliersByOwner(data.ownerAddress))
+      .filter((s) => agreedAddresses.has(s.address))
       .filter((s) => !s.addressGroup || isAddressGroupOpenTo(s.addressGroup, data.ownerAddress))
 
     if (matchingSuppliers.length === 0) {

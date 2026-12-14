@@ -38,12 +38,13 @@ const assignSuppliersToDelegate = jest.fn(async (addresses: string[]) =>
   addresses.map((address) => ({ address, publicKey: 'pk', stakeAmountUpokt: 0n, services: [] })))
 const createImportRequest = jest.fn(async () => ({ id: 1, nonce: 'n', expiresAt: new Date() }))
 const markRequestFailed = jest.fn()
+const findPendingRequest = jest.fn(async () => ({ id: 1, nonce: 'nonce', matchingSupplierAddresses: OPEN_ADDRESSES }))
 jest.mock('@/lib/dal/importSupplierRequests', () => ({
   findSuppliersByOwner: (...args: unknown[]) => findSuppliersByOwner(...args),
   assignSuppliersToDelegate: (...args: [string[]]) => assignSuppliersToDelegate(...args),
   createImportRequest: (...args: unknown[]) => createImportRequest(...(args as [])),
   cancelPendingRequests: async () => 0,
-  findPendingRequest: async () => ({ id: 1, nonce: 'nonce' }),
+  findPendingRequest: (...args: unknown[]) => findPendingRequest(...(args as [])),
   isRequestExpired: () => false,
   markRequestCompleted: async () => undefined,
   markRequestExpired: async () => undefined,
@@ -74,6 +75,7 @@ beforeEach(() => {
   assignSuppliersToDelegate.mockClear()
   createImportRequest.mockClear()
   markRequestFailed.mockClear()
+  findPendingRequest.mockReset().mockResolvedValue({ id: 1, nonce: 'nonce', matchingSupplierAddresses: OPEN_ADDRESSES })
 })
 
 describe('import suppliers: address group check', () => {
@@ -95,5 +97,24 @@ describe('import suppliers: address group check', () => {
     expect(response.status).toBe(200)
     expect((await response.json()).data.matchingSuppliers).toBe(OPEN_ADDRESSES.length)
     expect(createImportRequest).toHaveBeenCalledWith(OWNER, 'delegator-a', OPEN_ADDRESSES)
+  })
+})
+
+describe('import suppliers: agreed supplier list', () => {
+  it('submit assigns only the suppliers the owner agreed to', async () => {
+    // Owner agreed to one supplier at request time. The owner query at
+    // submit time also returns an already-delivered supplier and a late
+    // arrival, both in open groups (pokt1linkedtoowner, pokt1nogroup).
+    findPendingRequest.mockResolvedValue({ id: 1, nonce: 'nonce', matchingSupplierAddresses: ['pokt1open'] })
+    const response = await post(submitPOST, SUBMIT_BODY)
+    expect(response.status).toBe(200)
+    expect(assignSuppliersToDelegate).toHaveBeenCalledWith(['pokt1open'], 'delegator-a', 5, 'pokt1delegator')
+  })
+
+  it('submit assigns nothing when the agreed list is empty', async () => {
+    findPendingRequest.mockResolvedValue({ id: 1, nonce: 'nonce', matchingSupplierAddresses: [] })
+    const response = await post(submitPOST, SUBMIT_BODY)
+    expect(response.status).toBe(404)
+    expect(assignSuppliersToDelegate).not.toHaveBeenCalled()
   })
 })
