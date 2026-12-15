@@ -126,6 +126,24 @@ describe('import suppliers: agreed supplier list', () => {
     expect(assignSuppliersToDelegate).toHaveBeenCalledWith(['pokt1open'], 'delegator-a', 5, 'pokt1delegator')
   })
 
+  it('retry re-assigns suppliers already delivered to the same delegator', async () => {
+    // Lost import response: suppliers were assigned to delegator-a but the
+    // middleman never saw it. On retry, findSuppliersByOwner returns them
+    // again (deliveredTo null OR equal to delegator-a) and submit assigns
+    // them again. A supplier delivered to another delegator is not
+    // returned, so it is never assigned.
+    findPendingRequest.mockResolvedValue({
+      id: 1,
+      nonce: 'nonce',
+      matchingSupplierAddresses: ['pokt1open', 'pokt1otherdelegator'],
+    })
+    findSuppliersByOwner.mockResolvedValue([SUPPLIERS[0]])
+    const response = await post(submitPOST, SUBMIT_BODY)
+    expect(response.status).toBe(200)
+    expect(findSuppliersByOwner).toHaveBeenCalledWith(OWNER, 'delegator-a')
+    expect(assignSuppliersToDelegate).toHaveBeenCalledWith(['pokt1open'], 'delegator-a', 5, 'pokt1delegator')
+  })
+
   it('submit assigns nothing when the agreed list is empty', async () => {
     findPendingRequest.mockResolvedValue({ id: 1, nonce: 'nonce', matchingSupplierAddresses: [] })
     const response = await post(submitPOST, SUBMIT_BODY)

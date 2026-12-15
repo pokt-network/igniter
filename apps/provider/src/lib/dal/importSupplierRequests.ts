@@ -7,7 +7,7 @@ import {
   Key,
 } from '@igniter/db/provider/schema'
 import { getDbClient } from '@/db'
-import { and, eq, inArray, isNull, notInArray } from 'drizzle-orm'
+import { and, eq, inArray, isNull, notInArray, or } from 'drizzle-orm'
 import { ImportRequestStatus, KeyState } from '@igniter/db/provider/enums'
 
 const { importSupplierRequestsTable, keysTable } = schema
@@ -121,22 +121,26 @@ export async function findLatestRequest(
 
 /**
  * Finds staked suppliers by owner address.
- * Returns suppliers where deliveredTo is NULL and state is staked,
- * attention-needed, or remediation-failed.
+ * Returns suppliers where deliveredTo is NULL or already equal to the
+ * calling delegator (so a retry after a lost import response still finds
+ * its own suppliers), and state is staked, attention-needed, or
+ * remediation-failed. Suppliers delivered to another delegator are excluded.
  *
  * @param ownerAddress - The owner address to search for
+ * @param delegatorIdentity - The delegator asking, whose own suppliers pass
  * @returns Array of matching keys (suppliers), each with its address group's
  * visibility fields so callers can drop the groups not open to the owner.
  */
 export async function findSuppliersByOwner(
   ownerAddress: string,
+  delegatorIdentity: string,
   excludeAddresses: string[] = [],
 ): Promise<Array<Key & { addressGroup: Pick<AddressGroup, 'private' | 'linkedAddresses'> | null }>> {
   const dbClient = getDbClient()
 
   const conditions = [
     eq(keysTable.ownerAddress, ownerAddress),
-    isNull(keysTable.deliveredTo),
+    or(isNull(keysTable.deliveredTo), eq(keysTable.deliveredTo, delegatorIdentity)),
     inArray(keysTable.state, [KeyState.Staked, KeyState.AttentionNeeded, KeyState.RemediationFailed]),
   ]
 
@@ -244,8 +248,9 @@ export async function markRequestExpired(requestId: number): Promise<void> {
 /**
  * Assigns suppliers to a delegator by updating the keys table.
  * Sets deliveredTo, delegatorRevSharePercentage, and delegatorRewardsAddress.
- * Only suppliers not yet delivered to anyone (deliveredTo IS NULL) are
- * assigned, so an existing assignment is never overwritten.
+ * Only suppliers not yet delivered to anyone, or already delivered to this
+ * same delegator (a retry re-assigns its own suppliers), are assigned.
+ * A supplier delivered to another delegator is never overwritten.
  *
  * @param addresses - Array of supplier addresses to assign
  * @param delegatorIdentity - The delegator identity to assign to
@@ -275,7 +280,7 @@ export async function assignSuppliersToDelegate(
     .where(
       and(
         inArray(keysTable.address, addresses),
-        isNull(keysTable.deliveredTo),
+        or(isNull(keysTable.deliveredTo), eq(keysTable.deliveredTo, delegatorIdentity)),
         inArray(keysTable.state, [KeyState.Staked, KeyState.AttentionNeeded, KeyState.RemediationFailed]),
       ),
     )

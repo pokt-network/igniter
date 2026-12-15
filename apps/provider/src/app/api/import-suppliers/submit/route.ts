@@ -187,7 +187,7 @@ export const POST = withLogging(async (
     // Suppliers in a private group, or in a group linked to other owners, are
     // not handed to a delegator (same rule as /api/suppliers).
     const agreedAddresses = new Set(pendingRequest.matchingSupplierAddresses ?? [])
-    const matchingSuppliers = (await findSuppliersByOwner(data.ownerAddress))
+    const matchingSuppliers = (await findSuppliersByOwner(data.ownerAddress, delegatorIdentity))
       .filter((s) => agreedAddresses.has(s.address))
       .filter((s) => !s.addressGroup || isAddressGroupOpenTo(s.addressGroup, data.ownerAddress))
 
