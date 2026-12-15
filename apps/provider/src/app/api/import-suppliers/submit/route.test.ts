@@ -111,6 +111,21 @@ describe('import suppliers: agreed supplier list', () => {
     expect(assignSuppliersToDelegate).toHaveBeenCalledWith(['pokt1open'], 'delegator-a', 5, 'pokt1delegator')
   })
 
+  it('submit skips an agreed supplier already delivered to another delegator', async () => {
+    // pokt1delivered was in the agreed list, but between request and submit
+    // it was delivered to another delegator, so findSuppliersByOwner (which
+    // filters deliveredTo IS NULL) no longer returns it.
+    findPendingRequest.mockResolvedValue({
+      id: 1,
+      nonce: 'nonce',
+      matchingSupplierAddresses: ['pokt1open', 'pokt1delivered'],
+    })
+    findSuppliersByOwner.mockResolvedValue([SUPPLIERS[0]])
+    const response = await post(submitPOST, SUBMIT_BODY)
+    expect(response.status).toBe(200)
+    expect(assignSuppliersToDelegate).toHaveBeenCalledWith(['pokt1open'], 'delegator-a', 5, 'pokt1delegator')
+  })
+
   it('submit assigns nothing when the agreed list is empty', async () => {
     findPendingRequest.mockResolvedValue({ id: 1, nonce: 'nonce', matchingSupplierAddresses: [] })
     const response = await post(submitPOST, SUBMIT_BODY)
