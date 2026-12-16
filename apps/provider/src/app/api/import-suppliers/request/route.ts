@@ -124,6 +124,7 @@ export const POST = withLogging(async (
     // Same group rule as submit, so the count offered here is what submit imports.
     const matchingSuppliers = (await findSuppliersByOwner(
       data.ownerAddress,
+      delegatorIdentity,
       data.excludeAddresses,
     )).filter((s) => !s.addressGroup || isAddressGroupOpenTo(s.addressGroup, data.ownerAddress))
 
